@@ -2,8 +2,10 @@ package io.lldab.mrmphone.data
 
 import io.lldab.mrmphone.Fixtures
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 class RepositoryTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -121,9 +124,61 @@ class RepositoryTest {
         assertEquals(1, scheduled.size)
     }
 
+    /**
+     * Serves a [count]-page chapter 103 by path (pages may be requested in any
+     * order), page n answering "page<n>" or [failPage] answering 500, and
+     * records the most page requests ever in flight at once.
+     */
+    private fun pageServer(count: Int, failPage: Int? = null): AtomicInteger {
+        val inFlight = AtomicInteger()
+        val maxInFlight = AtomicInteger()
+        val list = (0 until count).joinToString(",") { "\"/api/chapters/103/pages/$it\"" }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path == "/api/chapters/103/pages") {
+                    return MockResponse().setBody("""{"chapter_id":103,"pages":[$list]}""")
+                }
+                val n = path.substringAfterLast('/').toInt()
+                maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
+                Thread.sleep(50)
+                inFlight.decrementAndGet()
+                return if (n == failPage) MockResponse().setResponseCode(500)
+                else MockResponse().setBody("page$n")
+            }
+        }
+        return maxInFlight
+    }
+
+    @Test fun download_chapter_fetches_a_few_pages_at_once_in_their_places() = runTest {
+        val maxInFlight = pageServer(count = 10)
+        repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
+        assertTrue(repo.pageCache.isComplete(103))
+        assertTrue("pages overlapped: ${maxInFlight.get()}", maxInFlight.get() > 1)
+        assertTrue("at most $PAGE_DOWNLOADS: ${maxInFlight.get()}", maxInFlight.get() <= PAGE_DOWNLOADS)
+        (0 until 10).forEach { assertEquals("page$it", repo.pageCache.pageFile(103, it).readText()) }
+    }
+
+    @Test fun download_chapter_failure_is_rethrown_and_leaves_it_incomplete() = runTest {
+        pageServer(count = 6, failPage = 2)
+        val e = assertThrows(ApiException::class.java) {
+            kotlinx.coroutines.runBlocking { repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103)) }
+        }
+        assertEquals(500, e.code)
+        assertFalse(repo.pageCache.isComplete(103))
+        assertNull(repo.pageCache.localPage(103, 2))
+
+        // A retry fetches only what is missing and completes the chapter.
+        val missing = (0 until 6).count { repo.pageCache.localPage(103, it) == null }
+        val before = server.requestCount
+        pageServer(count = 6)
+        repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
+        assertTrue(repo.pageCache.isComplete(103))
+        assertEquals("page list + missing pages only", 1 + missing, server.requestCount - before)
+    }
+
     @Test fun download_chapter_fills_cache_and_pages_then_come_from_disk() = runTest {
-        server.enqueue(json("pages.json"))
-        repeat(3) { server.enqueue(MockResponse().setBody("page$it")) }
+        pageServer(count = 3)
         repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
         assertTrue(repo.pageCache.isComplete(103))
         server.shutdown()

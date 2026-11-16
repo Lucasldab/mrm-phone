@@ -1,6 +1,11 @@
 package io.lldab.mrmphone.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
@@ -32,6 +37,9 @@ interface WorkScheduler {
     fun scheduleFlush()
     fun schedulePrefetch(seriesId: Long, chapterIds: List<Long>)
 }
+
+/** Pages of one chapter fetched at once when prefetching. */
+const val PAGE_DOWNLOADS = 4
 
 class Repository(
     private val api: ApiClient,
@@ -160,8 +168,17 @@ class Repository(
             PageCache.Meta(chapterId, seriesId, paths.size, complete = false, read = base?.read ?: false,
                 lastAccess = System.currentTimeMillis()),
         )
-        paths.forEachIndexed { i, p ->
-            if (pageCache.localPage(chapterId, i) == null) pageCache.writePage(chapterId, i, api.bytes(p))
+        // A few pages at a time; each lands in its own indexed file, so order
+        // is kept. The first failure cancels the rest and is rethrown.
+        val gate = Semaphore(PAGE_DOWNLOADS)
+        coroutineScope {
+            paths.mapIndexed { i, p ->
+                async {
+                    if (pageCache.localPage(chapterId, i) == null) {
+                        gate.withPermit { pageCache.writePage(chapterId, i, api.bytes(p)) }
+                    }
+                }
+            }.awaitAll()
         }
         pageCache.meta(chapterId)?.let { pageCache.writeMeta(it.copy(complete = true)) }
         pageCache.enforce(settings().cacheCapMb * 1024L * 1024L, protect)
