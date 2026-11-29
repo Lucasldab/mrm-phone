@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.lldab.mrmphone.data.AppContainer
 import io.lldab.mrmphone.data.Chapter
+import io.lldab.mrmphone.data.Series
 import io.lldab.mrmphone.data.SeriesDetail
 import io.lldab.mrmphone.data.SeriesStatus
 import io.lldab.mrmphone.data.Urls
@@ -69,6 +71,9 @@ data class SeriesState(
     val loading: Boolean = false,
     val refreshing: Boolean = false,
     val deleting: Boolean = false,
+    /** Series offered by "link a source"; null while that dialog is closed. */
+    val mergeCandidates: List<Series>? = null,
+    val merging: Boolean = false,
     val offline: Boolean = false,
     val error: String? = null,
     val message: String? = null,
@@ -143,6 +148,39 @@ class SeriesViewModel(private val c: AppContainer, val id: Long) : ViewModel() {
         }
     }
 
+    /** Open "link a source": library series on other sites, likeliest first. */
+    fun openLink() {
+        val d = _state.value.detail ?: return
+        viewModelScope.launch {
+            try {
+                val lib = c.repository.library().value
+                _state.update { it.copy(mergeCandidates = mergeCandidates(d.id, d.title, d.allSources, lib)) }
+            } catch (e: Exception) {
+                _state.update { it.copy(message = "! ${errorText(e)}") }
+            }
+        }
+    }
+
+    fun closeLink() = _state.update { it.copy(mergeCandidates = null) }
+
+    /** Merge [from] into this series: its site becomes a second source. */
+    fun merge(from: Series) {
+        if (_state.value.merging) return
+        _state.update { it.copy(merging = true, mergeCandidates = null, message = "merging…") }
+        viewModelScope.launch {
+            try {
+                val d = c.repository.mergeSeries(id, from.id)
+                _state.update {
+                    it.copy(detail = d, message = "merged · now also polling ${from.allSources.joinToString(" + ")}")
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(message = "! ${errorText(e)}") }
+            } finally {
+                _state.update { it.copy(merging = false) }
+            }
+        }
+    }
+
     fun toggleRead(ch: Chapter) {
         val target = !ch.read
         // Optimistic: flip it now, the server (or the queue) catches up.
@@ -190,6 +228,10 @@ fun SeriesScreen(vm: SeriesViewModel, onBack: () -> Unit, onRead: (Long) -> Unit
     val d = state.detail
     var confirmDelete by remember { mutableStateOf(false) }
 
+    state.mergeCandidates?.let { list ->
+        if (d != null) LinkDialog(d.title, list, onMerge = vm::merge, onDismiss = vm::closeLink)
+    }
+
     if (confirmDelete && d != null) {
         DeleteDialog(
             title = d.title,
@@ -228,9 +270,11 @@ fun SeriesScreen(vm: SeriesViewModel, onBack: () -> Unit, onRead: (Long) -> Unit
                     modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp),
                 )
             }
+            val multiSource = d.allSources.size > 1
             items(newestFirst, key = { it.id }) { ch ->
                 ChapterRow(
                     ch,
+                    showSource = multiSource,
                     onClick = { onRead(ch.id) },
                     onToggleRead = { vm.toggleRead(ch) },
                     onReadThrough = { vm.markReadThrough(ch) },
@@ -279,7 +323,13 @@ private fun Header(d: SeriesDetail, vm: SeriesViewModel, firstUnread: Chapter?, 
                     }
                 }
                 Meta("pub", d.pubStatus ?: "?")
-                Meta("source", d.source)
+                Meta("source", d.allSources.joinToString(" + "))
+                Text(
+                    "+ link a source",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.primary,
+                    modifier = Modifier.clickable { vm.openLink() }.padding(vertical = 4.dp),
+                )
                 Meta("unread", "${d.unread} / ${d.total}")
             }
         }
@@ -342,10 +392,88 @@ private fun Meta(key: String, value: String) {
     }
 }
 
+/**
+ * Pick a library series that is this story on another site, then confirm.
+ * Merging keeps this series and deletes the picked one, so the dialog says so.
+ */
+@Composable
+private fun LinkDialog(
+    title: String,
+    candidates: List<Series>,
+    onMerge: (Series) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    var picked by remember { mutableStateOf<Series?>(null) }
+    val p = picked
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RectangleShape,
+        containerColor = c.surfaceVariant,
+        title = {
+            Text(
+                if (p == null) "link a source" else "merge?",
+                style = MaterialTheme.typography.titleLarge,
+                color = c.onBackground,
+            )
+        },
+        text = {
+            if (p != null) {
+                Text(
+                    "${p.title} (${p.allSources.joinToString(" + ")}) joins $title as a second source. " +
+                        "Chapters are matched by number and read marks on either copy are kept; " +
+                        "${p.title} then leaves the library.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.onSurface,
+                )
+            } else if (candidates.isEmpty()) {
+                Text(
+                    "Nothing in the library is on another site. Add the series from that site first.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.onSurface,
+                )
+            } else {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(candidates, key = { it.id }) { s ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { picked = s }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                s.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.onBackground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                s.allSources.joinToString(" + "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (p != null) TextButton(onClick = { onMerge(p) }) { Text("merge", color = c.primary) }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (p != null) picked = null else onDismiss() }) {
+                Text(if (p != null) "back" else "cancel", color = c.onSurfaceVariant)
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChapterRow(
     ch: Chapter,
+    showSource: Boolean,
     onClick: () -> Unit,
     onToggleRead: () -> Unit,
     onReadThrough: () -> Unit,
@@ -376,6 +504,14 @@ private fun ChapterRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             )
+            if (showSource && ch.source != null) {
+                Text(
+                    ch.source,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
             ch.releasedAt?.let {
                 Text(it.take(10), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
             }
