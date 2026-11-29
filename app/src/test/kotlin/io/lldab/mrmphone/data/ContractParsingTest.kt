@@ -62,6 +62,15 @@ class ContractParsingTest {
         assertFalse(d.chapters[3].read)
         assertEquals(d.title, d.toSeries().title)
         assertEquals(2, d.toSeries().unread)
+        assertEquals(listOf("asura", "mangack"), d.allSources)
+        assertEquals(listOf("asura", "mangack"), d.toSeries().sources)
+        assertNull(d.chapters[0].source)
+        assertEquals("mangack", d.chapters[3].source)
+    }
+
+    @Test fun older_servers_without_sources_fall_back_to_source() {
+        val d = parse(SeriesDetail.serializer(), "series_detail_minimal.json")
+        assertEquals(listOf(d.source), d.allSources)
     }
 
     @Test fun series_detail_with_nulls_and_no_chapters() {
@@ -109,6 +118,7 @@ class ContractParsingTest {
     @Test fun request_bodies_are_snake_case() {
         assertEquals("""{"status":"up_to_date"}""", MrmJson.encodeToString(StatusRequest.serializer(), StatusRequest("up_to_date")))
         assertEquals("""{"read":true}""", MrmJson.encodeToString(ReadRequest.serializer(), ReadRequest(true)))
+        assertEquals("""{"from":7}""", MrmJson.encodeToString(MergeRequest.serializer(), MergeRequest(7)))
         assertEquals(
             """{"source":"asura","source_url":"https://x/y"}""",
             MrmJson.encodeToString(AddSeriesRequest.serializer(), AddSeriesRequest("asura", "https://x/y")),

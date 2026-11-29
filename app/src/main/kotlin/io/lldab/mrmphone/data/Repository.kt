@@ -106,6 +106,22 @@ class Repository(
     }
 
     /**
+     * Merge [from] into [keep] on the server, then drop the phone's copies of
+     * [from]: its offline detail and its prefetched pages (prefetch fetches
+     * them again under [keep]). Online only.
+     */
+    suspend fun mergeSeries(keep: Long, from: Long): SeriesDetail = withContext(Dispatchers.IO) {
+        val d = api.mergeSeries(keep, from)
+        cacheDetail(d)
+        responses.remove("series-$from.json")
+        pageCache.entries()
+            .map { it.chapterId }
+            .filter { pageCache.meta(it)?.seriesId == from }
+            .forEach { pageCache.delete(it) }
+        d.copy(chapters = queue.overlay(d.chapters))
+    }
+
+    /**
      * Mark a chapter read/unread. Online: the server's answer (fresh Series).
      * Offline: queued for [ReadQueueWorker] and null is returned; the chapter
      * list shows the queued state through [ReadQueue.overlay].

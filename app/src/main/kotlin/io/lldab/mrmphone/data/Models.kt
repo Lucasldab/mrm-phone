@@ -23,9 +23,14 @@ data class Series(
     val note: String? = null,
     /** Release date (YYYY-MM-DD) of the newest dated chapter; null from older servers. */
     @SerialName("latest_release") val latestRelease: String? = null,
+    /** Every site the series is polled from, `source` first; empty from older servers. */
+    val sources: List<String> = emptyList(),
 ) {
     /** The ⚠ marker in the library: failing, or the server left a note. */
     val warn: Boolean get() = failing || note != null
+
+    /** [sources], or just [source] from a server that predates them. */
+    val allSources: List<String> get() = sources.ifEmpty { listOf(source) }
 }
 
 /** Series + description + chapters (ascending by number). */
@@ -43,13 +48,20 @@ data class SeriesDetail(
     val note: String? = null,
     val description: String? = null,
     val chapters: List<Chapter> = emptyList(),
+    val sources: List<String> = emptyList(),
 ) {
-    fun toSeries() = Series(id, title, source, status, pubStatus, unread, total, cover, failing, note)
+    fun toSeries() = Series(
+        id, title, source, status, pubStatus, unread, total, cover, failing, note, sources = sources,
+    )
+
+    /** [sources], or just [source] from a server that predates them. */
+    val allSources: List<String> get() = sources.ifEmpty { listOf(source) }
 
     /** Copy with the series fields replaced (after a status/read call returned a fresh Series). */
     fun withSeries(s: Series) = copy(
         title = s.title, source = s.source, status = s.status, pubStatus = s.pubStatus,
         unread = s.unread, total = s.total, cover = s.cover, failing = s.failing, note = s.note,
+        sources = s.sources,
     )
 }
 
@@ -60,6 +72,8 @@ data class Chapter(
     val title: String? = null,
     @SerialName("released_at") val releasedAt: String? = null,
     val read: Boolean,
+    /** The site this chapter is read from; null from older servers. */
+    val source: String? = null,
 )
 
 @Serializable
@@ -109,6 +123,9 @@ internal data class StatusRequest(val status: String)
 
 @Serializable
 internal data class ReadRequest(val read: Boolean)
+
+@Serializable
+internal data class MergeRequest(val from: Long)
 
 @Serializable
 internal data class AddSeriesRequest(

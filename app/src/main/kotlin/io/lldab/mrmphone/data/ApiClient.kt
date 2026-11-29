@@ -87,6 +87,13 @@ class ApiClient(
     suspend fun addSeries(source: String, sourceUrl: String): SeriesDetail =
         post("/api/series", body(AddSeriesRequest(source, sourceUrl), AddSeriesRequest.serializer()), SeriesDetail.serializer())
 
+    /**
+     * Merge series [from] into [keep] (`mrm --merge`): [from]'s site becomes a
+     * second source of [keep] and [from] is deleted. 409 when both share a site.
+     */
+    suspend fun mergeSeries(keep: Long, from: Long): SeriesDetail =
+        post("/api/series/$keep/merge", body(MergeRequest(from), MergeRequest.serializer()), SeriesDetail.serializer())
+
     /** Remove a series from the library (TUI `d`); its chapters go with it. */
     suspend fun deleteSeries(id: Long): Unit = withContext(Dispatchers.IO) {
         http.newCall(Request.Builder().url(url("/api/series/$id")).delete().build()).execute().use { r ->
