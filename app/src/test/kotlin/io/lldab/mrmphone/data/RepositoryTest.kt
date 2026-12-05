@@ -344,4 +344,19 @@ class RepositoryTest {
         assertFalse(repo.pageCache.meta(103)!!.read)
     }
 
+    @Test fun the_chapter_open_in_the_reader_is_never_evicted() = runTest {
+        repo.pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true))
+        repo.pageCache.writePage(103, 0, "p".toByteArray())
+        repo.pageCache.writeMeta(PageCache.Meta(104, seriesId = 12, pageCount = 1, complete = true))
+        repo.pageCache.writePage(104, 0, "q".toByteArray())
+
+        repo.pages(103) // open in the reader
+        repo.trimCache(capMb = 0)
+        assertTrue(repo.pageCache.isComplete(103))
+        assertFalse(repo.pageCache.isComplete(104))
+
+        repo.closeChapter(103)
+        repo.trimCache(capMb = 0)
+        assertFalse(repo.pageCache.isComplete(103))
+    }
 }

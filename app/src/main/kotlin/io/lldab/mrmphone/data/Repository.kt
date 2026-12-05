@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /** A value plus whether it came from the offline copy instead of the server. */
 data class Loaded<T>(val value: T, val offline: Boolean = false)
@@ -51,6 +52,9 @@ class Repository(
     private val settings: () -> AppSettings,
 ) {
     private val local = LocalLibrary(responses)
+
+    /** Chapters open in the reader: never evicted while open. */
+    private val open = ConcurrentHashMap.newKeySet<Long>()
 
     /** Network failure (not an HTTP error from a reachable server). */
     private fun isOffline(e: Throwable) = e is IOException && e !is ApiException
@@ -173,8 +177,12 @@ class Repository(
             r
         }
 
-    /** Pages for the reader, preferring prefetched files. */
+    /**
+     * Pages for the reader, preferring prefetched files. Opens the chapter:
+     * its pages are not evicted until [closeChapter].
+     */
     suspend fun pages(chapterId: Long): List<PageRef> = withContext(Dispatchers.IO) {
+        open += chapterId
         pageCache.touch(chapterId)
         val meta = pageCache.meta(chapterId)
         if (meta != null && pageCache.isComplete(chapterId)) {
@@ -216,7 +224,19 @@ class Repository(
             }.awaitAll()
         }
         pageCache.meta(chapterId)?.let { pageCache.writeMeta(it.copy(complete = true)) }
-        pageCache.enforce(settings().cacheCapMb * 1024L * 1024L, protect)
+        enforce(settings().cacheCapMb, protect)
+    }
+
+    /** The reader left [chapterId]: its pages may be evicted again. */
+    fun closeChapter(chapterId: Long) {
+        open -= chapterId
+    }
+
+    /** Evict prefetched pages down to [capMb], sparing chapters open in the reader. */
+    fun trimCache(capMb: Int) = enforce(capMb)
+
+    private fun enforce(capMb: Int, protect: Set<Long> = emptySet()) {
+        pageCache.enforce(capMb * 1024L * 1024L, protect + open)
     }
 
     suspend fun search(q: String): SearchResponse = api.search(q)

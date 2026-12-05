@@ -130,6 +130,8 @@ class ReaderViewModel(private val c: AppContainer, val seriesId: Long, val chapt
         }
     }
 
+    override fun onCleared() = c.repository.closeChapter(chapterId)
+
     fun neighbour(offset: Int): Chapter? {
         val list = _state.value.detail?.chapters?.sortedBy { it.number } ?: return null
         val i = list.indexOfFirst { it.id == chapterId }

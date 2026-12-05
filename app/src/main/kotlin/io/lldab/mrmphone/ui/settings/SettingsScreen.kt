@@ -96,7 +96,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     fun setCap(mb: Int) = viewModelScope.launch {
         c.settingsStore.setCacheCap(mb)
-        withContext(Dispatchers.IO) { c.repository.pageCache.enforce(mb * 1024L * 1024L) }
+        withContext(Dispatchers.IO) { c.repository.trimCache(mb) }
         refreshStats()
     }
 
