@@ -124,8 +124,6 @@ class ApiClient(
             val text = r.body?.string() ?: throw IOException("empty body")
             try {
                 MrmJson.decodeFromString(s, text)
-            } catch (e: kotlinx.serialization.SerializationException) {
-                throw ApiException(r.code, "unexpected response: ${e.message}")
             } catch (e: IllegalArgumentException) {
                 throw ApiException(r.code, "unexpected response: ${e.message}")
             }

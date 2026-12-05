@@ -271,6 +271,4 @@ class Repository(
             val r = api.markRead(id, read)
             local.markChapters(r.series.id, setOf(id), read, r.series)
         }
-
-    fun coverUrl(path: String): String = api.url(path)
 }

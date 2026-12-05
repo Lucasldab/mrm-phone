@@ -41,7 +41,7 @@ object Prefetch {
     fun targets(chapters: List<Chapter>, openedId: Long, count: Int = COUNT): List<Chapter> {
         val opened = chapters.firstOrNull { it.id == openedId } ?: return emptyList()
         return chapters
-            .filter { it.number > opened.number && !it.read && it.id != openedId }
+            .filter { it.number > opened.number && !it.read }
             .sortedBy { it.number }
             .take(count)
     }

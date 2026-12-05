@@ -119,14 +119,11 @@ class ReaderViewModel(private val c: AppContainer, val seriesId: Long, val chapt
         _state.update { it.copy(markedRead = true) }
         if (chapter?.read == true) return
         viewModelScope.launch {
-            val queued = runCatching { c.repository.markRead(chapterId, true) == null }
-            _state.update {
-                it.copy(message = when {
-                    queued.isFailure -> "! ${errorText(queued.exceptionOrNull()!!)}"
-                    queued.getOrDefault(false) -> "marked read · queued (offline)"
-                    else -> "marked read"
-                })
-            }
+            val message = runCatching { c.repository.markRead(chapterId, true) }.fold(
+                onSuccess = { if (it == null) "marked read · queued (offline)" else "marked read" },
+                onFailure = { "! ${errorText(it)}" },
+            )
+            _state.update { it.copy(message = message) }
         }
     }
 
@@ -145,7 +142,6 @@ fun ReaderScreen(vm: ReaderViewModel, onBack: () -> Unit, onChapter: (Long) -> U
     val state by vm.state.collectAsStateWithLifecycle()
     var barVisible by remember { mutableStateOf(true) }
 
-    // Keep the screen on while the reader is open.
     val view = LocalView.current
     DisposableEffect(view) {
         view.keepScreenOn = true
