@@ -384,6 +384,24 @@ class RepositoryTest {
         assertFalse(offlineSeries(12).chapters.first { it.id == 102L }.read)
     }
 
+    @Test fun the_local_series_follows_marks_online_and_offline() = runTest {
+        primeOfflineCopy()
+        server.enqueue(json("read_response.json"))
+        repo.markRead(103, true)
+        repo.localSeries(12)!!.let {
+            assertEquals(listOf(101L, 102L, 103L), it.chapters.filter { c -> c.read }.map { c -> c.id })
+            assertEquals("the server's count", 1, it.unread)
+        }
+
+        server.shutdown()
+        repo.markRead(104, true)
+        val local = repo.localSeries(12)!!
+        assertTrue(local.chapters.all { it.read })
+        assertEquals(0, local.unread)
+        assertEquals("what the offline view shows", offlineSeries(12), local)
+        assertNull(repo.localSeries(99))
+    }
+
     @Test fun a_fetch_syncs_the_read_flag_of_prefetched_chapters() = runTest {
         repo.pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true, read = true))
         server.enqueue(json("series_detail.json")) // 103 unread on the server

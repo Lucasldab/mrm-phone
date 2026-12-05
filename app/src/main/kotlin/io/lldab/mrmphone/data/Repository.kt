@@ -81,6 +81,13 @@ class Repository(
     }
 
     /**
+     * Series [id] as the phone holds it, no network: the last fetch plus every
+     * change since, queued marks included. What [series] shows offline and
+     * what prefetch reads; null if the series was never fetched.
+     */
+    suspend fun localSeries(id: Long): SeriesDetail? = withContext(Dispatchers.IO) { local.detail(id) }
+
+    /**
      * A detail fresh from the server: into the local copy, and the read flags
      * of its prefetched chapters follow it (marks made elsewhere, e.g. the
      * TUI, change eviction order). Returns it with queued marks folded in.

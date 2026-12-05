@@ -123,10 +123,8 @@ class SeriesViewModel(private val c: AppContainer, val id: Long) : ViewModel() {
     fun setStatus(s: SeriesStatus) {
         viewModelScope.launch {
             try {
-                val series = c.repository.setStatus(id, s.wire)
-                _state.update { st -> st.copy(detail = st.detail?.withSeries(series)) }
-                // up_to_date marks everything read on the server: reload chapters.
-                if (s == SeriesStatus.UpToDate) load()
+                c.repository.setStatus(id, s.wire)
+                showLocal()
             } catch (e: Exception) {
                 _state.update { it.copy(message = "! ${errorText(e)}") }
             }
@@ -181,27 +179,26 @@ class SeriesViewModel(private val c: AppContainer, val id: Long) : ViewModel() {
         }
     }
 
+    /**
+     * The series as the local copy holds it after a change: read flags and
+     * counts the same as the offline view and prefetch see.
+     */
+    private suspend fun showLocal() {
+        val d = c.repository.localSeries(id) ?: return
+        _state.update { it.copy(detail = d) }
+    }
+
     fun toggleRead(ch: Chapter) {
         val target = !ch.read
-        // Optimistic: flip it now, the server (or the queue) catches up.
-        _state.update { st ->
-            st.copy(detail = st.detail?.let { d ->
-                d.copy(chapters = d.chapters.map { if (it.id == ch.id) it.copy(read = target) else it })
-            })
-        }
+        val label = "ch ${formatChapterNumber(ch.number)} ${if (target) "read" else "unread"}"
+        _state.update { it.copy(message = "$label…") }
         viewModelScope.launch {
             try {
-                val series = c.repository.markRead(ch.id, target)
-                val label = "ch ${formatChapterNumber(ch.number)} ${if (target) "read" else "unread"}"
-                _state.update { st ->
-                    st.copy(
-                        detail = if (series != null) st.detail?.withSeries(series) else st.detail,
-                        message = if (series == null) "$label · queued (offline)" else label,
-                    )
-                }
+                val queued = c.repository.markRead(ch.id, target) == null
+                showLocal()
+                _state.update { it.copy(message = if (queued) "$label · queued (offline)" else label) }
             } catch (e: Exception) {
                 _state.update { it.copy(message = "! ${errorText(e)}") }
-                load()
             }
         }
     }
@@ -212,8 +209,8 @@ class SeriesViewModel(private val c: AppContainer, val id: Long) : ViewModel() {
         viewModelScope.launch {
             try {
                 val r = c.repository.markReadThrough(d, ch)
+                showLocal()
                 _state.update { it.copy(message = "read through ch ${formatChapterNumber(ch.number)} · +${r.marked}") }
-                load()
             } catch (e: Exception) {
                 _state.update { it.copy(message = "! ${errorText(e)}") }
             }
