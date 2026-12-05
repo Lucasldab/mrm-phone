@@ -7,14 +7,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.io.IOException
 
 /** A value plus whether it came from the offline copy instead of the server. */
 data class Loaded<T>(val value: T, val offline: Boolean = false)
 
-/** Last good library / series responses, for reading with no connection. */
+/** Named JSON files on disk, written atomically; the store under [LocalLibrary]. */
 class ResponseCache(private val dir: File) {
     fun put(name: String, text: String) {
         dir.mkdirs()
@@ -24,6 +23,8 @@ class ResponseCache(private val dir: File) {
     }
 
     fun get(name: String): String? = File(dir, name).takeIf { it.isFile }?.readText()
+
+    fun names(): List<String> = dir.list()?.toList().orEmpty()
 
     fun remove(name: String) {
         File(dir, name).delete()
@@ -49,7 +50,7 @@ class Repository(
     private val scheduler: WorkScheduler,
     private val settings: () -> AppSettings,
 ) {
-    private val seriesList = ListSerializer(Series.serializer())
+    private val local = LocalLibrary(responses)
 
     /** Network failure (not an HTTP error from a reachable server). */
     private fun isOffline(e: Throwable) = e is IOException && e !is ApiException
@@ -57,37 +58,50 @@ class Repository(
     suspend fun library(): Loaded<List<Series>> = withContext(Dispatchers.IO) {
         try {
             val list = api.library()
-            responses.put("library.json", MrmJson.encodeToString(seriesList, list))
+            local.putLibrary(list)
             Loaded(list)
         } catch (e: IOException) {
-            val cached = if (isOffline(e)) responses.get("library.json") else null
-            cached ?: throw e
-            Loaded(MrmJson.decodeFromString(seriesList, cached), offline = true)
+            val cached = if (isOffline(e)) local.library() else null
+            Loaded(cached ?: throw e, offline = true)
         }
     }
 
     suspend fun series(id: Long): Loaded<SeriesDetail> = withContext(Dispatchers.IO) {
-        val loaded = try {
-            val d = api.series(id)
-            cacheDetail(d)
-            Loaded(d)
+        try {
+            Loaded(remember(api.series(id)))
         } catch (e: IOException) {
-            val cached = if (isOffline(e)) responses.get("series-$id.json") else null
+            val cached = if (isOffline(e)) local.detail(id) else null
             cached ?: throw e
-            Loaded(MrmJson.decodeFromString(SeriesDetail.serializer(), cached), offline = true)
+            Loaded(cached.copy(chapters = queue.overlay(cached.chapters)), offline = true)
         }
-        loaded.copy(value = loaded.value.copy(chapters = queue.overlay(loaded.value.chapters)))
     }
 
-    private fun cacheDetail(d: SeriesDetail) {
-        responses.put("series-${d.id}.json", MrmJson.encodeToString(SeriesDetail.serializer(), d))
+    /**
+     * A detail fresh from the server: into the local copy, and the read flags
+     * of its prefetched chapters follow it (marks made elsewhere, e.g. the
+     * TUI, change eviction order). Returns it with queued marks overlaid.
+     */
+    private fun remember(d: SeriesDetail): SeriesDetail {
+        local.putDetail(d)
+        val shown = d.copy(chapters = queue.overlay(d.chapters))
+        shown.chapters.forEach { pageCache.setRead(it.id, it.read) }
+        return shown
     }
 
-    suspend fun refresh(id: Long): SeriesDetail = withContext(Dispatchers.IO) {
-        api.refresh(id).also { cacheDetail(it) }.let { it.copy(chapters = queue.overlay(it.chapters)) }
-    }
+    suspend fun refresh(id: Long): SeriesDetail = withContext(Dispatchers.IO) { remember(api.refresh(id)) }
 
-    suspend fun setStatus(id: Long, status: String): Series = api.setStatus(id, status)
+    /** Set a series' status; `up_to_date` also marks every chapter read (as the server does). */
+    suspend fun setStatus(id: Long, status: String): Series = withContext(Dispatchers.IO) {
+        val s = api.setStatus(id, status)
+        if (status == SeriesStatus.UpToDate.wire) {
+            val ids = local.detail(id)?.chapters?.map { it.id }?.toSet().orEmpty()
+            local.markChapters(id, ids, read = true, series = s)
+            ids.forEach { pageCache.setRead(it, true) }
+        } else {
+            local.putSeries(s)
+        }
+        s
+    }
 
     /**
      * Delete a series on the server, then drop what the phone holds for it:
@@ -96,7 +110,7 @@ class Repository(
      */
     suspend fun deleteSeries(detail: SeriesDetail) = withContext(Dispatchers.IO) {
         api.deleteSeries(detail.id)
-        responses.remove("series-${detail.id}.json")
+        local.remove(detail.id)
         val chapterIds = detail.chapters.map { it.id }.toSet()
         chapterIds.forEach { queue.removeChapter(it) }
         pageCache.entries()
@@ -107,34 +121,35 @@ class Repository(
 
     /**
      * Merge [from] into [keep] on the server, then drop the phone's copies of
-     * [from]: its offline detail and its prefetched pages (prefetch fetches
-     * them again under [keep]). Online only.
+     * [from]: its library row, offline detail and prefetched pages (prefetch
+     * fetches them again under [keep]). Online only.
      */
     suspend fun mergeSeries(keep: Long, from: Long): SeriesDetail = withContext(Dispatchers.IO) {
         val d = api.mergeSeries(keep, from)
-        cacheDetail(d)
-        responses.remove("series-$from.json")
+        local.remove(from)
         pageCache.entries()
             .map { it.chapterId }
             .filter { pageCache.meta(it)?.seriesId == from }
             .forEach { pageCache.delete(it) }
-        d.copy(chapters = queue.overlay(d.chapters))
+        remember(d)
     }
 
     /**
      * Mark a chapter read/unread. Online: the server's answer (fresh Series).
-     * Offline: queued for [ReadQueueWorker] and null is returned; the chapter
-     * list shows the queued state through [ReadQueue.overlay].
+     * Offline: queued for [ReadQueueWorker] and null is returned. Either way
+     * the local copy shows the mark at once.
      */
     suspend fun markRead(chapterId: Long, read: Boolean): Series? = withContext(Dispatchers.IO) {
         pageCache.setRead(chapterId, read)
         try {
             val r = api.markRead(chapterId, read)
             queue.removeChapter(chapterId)
+            local.markChapters(r.series.id, setOf(chapterId), read, r.series)
             r.series
         } catch (e: IOException) {
             if (e is ApiException && e.permanent) throw e
             queue.enqueue(chapterId, read)
+            local.seriesOf(chapterId)?.let { local.markChapters(it, setOf(chapterId), read) }
             scheduler.scheduleFlush()
             null
         }
@@ -149,10 +164,12 @@ class Repository(
     suspend fun markReadThrough(detail: SeriesDetail, chapter: Chapter): ReadThroughResponse =
         withContext(Dispatchers.IO) {
             val r = api.markReadThrough(chapter.id)
-            detail.chapters.filter { it.number <= chapter.number }.forEach {
-                queue.removeChapter(it.id)
-                pageCache.setRead(it.id, true)
+            val through = detail.chapters.filter { it.number <= chapter.number }.map { it.id }.toSet()
+            through.forEach {
+                queue.removeChapter(it)
+                pageCache.setRead(it, true)
             }
+            local.markChapters(detail.id, through, read = true, series = r.series)
             r
         }
 
@@ -179,9 +196,11 @@ class Repository(
     suspend fun downloadChapter(seriesId: Long, chapterId: Long, protect: Set<Long>) = withContext(Dispatchers.IO) {
         if (pageCache.isComplete(chapterId)) return@withContext
         val paths = api.pages(chapterId).pages
-        val base = pageCache.meta(chapterId)
+        val read = pageCache.meta(chapterId)?.read
+            ?: local.detail(seriesId)?.chapters?.firstOrNull { it.id == chapterId }?.read
+            ?: false
         pageCache.writeMeta(
-            PageCache.Meta(chapterId, seriesId, paths.size, complete = false, read = base?.read ?: false,
+            PageCache.Meta(chapterId, seriesId, paths.size, complete = false, read = read,
                 lastAccess = System.currentTimeMillis()),
         )
         // A few pages at a time; each lands in its own indexed file, so order
@@ -202,12 +221,17 @@ class Repository(
 
     suspend fun search(q: String): SearchResponse = api.search(q)
 
-    suspend fun add(hit: SearchHit): SeriesDetail = api.addSeries(hit.source, hit.sourceUrl).also { cacheDetail(it) }
+    suspend fun add(hit: SearchHit): SeriesDetail = withContext(Dispatchers.IO) {
+        remember(api.addSeries(hit.source, hit.sourceUrl))
+    }
 
     suspend fun health(): Health = api.health()
 
     suspend fun flushQueue(): ReadQueueFlusher.Result =
-        ReadQueueFlusher.flush(queue) { id, read -> api.markRead(id, read) }
+        ReadQueueFlusher.flush(queue) { id, read ->
+            val r = api.markRead(id, read)
+            local.markChapters(r.series.id, setOf(id), read, r.series)
+        }
 
     fun coverUrl(path: String): String = api.url(path)
 }

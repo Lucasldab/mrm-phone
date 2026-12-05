@@ -225,4 +225,123 @@ class RepositoryTest {
         assertFalse(repo.queue.isEmpty())
         assertTrue(repo.series(12).offline)
     }
+
+    /** Fetch library + series 12 online, so both offline copies exist. */
+    private suspend fun primeOfflineCopy(): SeriesDetail {
+        server.enqueue(json("library.json"))
+        repo.library()
+        server.enqueue(json("series_detail.json"))
+        return repo.series(12).value
+    }
+
+    private suspend fun offlineLibrary(): List<Series> = repo.library().also { assertTrue(it.offline) }.value
+
+    private suspend fun offlineSeries(id: Long): SeriesDetail = repo.series(id).also { assertTrue(it.offline) }.value
+
+    @Test fun mark_read_online_shows_in_the_offline_copy() = runTest {
+        primeOfflineCopy()
+        server.enqueue(json("read_response.json"))
+        repo.markRead(103, true)
+        server.shutdown()
+
+        assertTrue(offlineSeries(12).chapters.first { it.id == 103L }.read)
+        assertEquals(1, offlineLibrary().first { it.id == 12L }.unread)
+    }
+
+    @Test fun prefetch_after_an_online_mark_skips_it_offline() = runTest {
+        primeOfflineCopy()
+        server.enqueue(json("read_response.json"))
+        repo.markRead(103, true)
+        server.shutdown()
+
+        repo.prefetchAfter(offlineSeries(12), 102)
+        assertEquals(listOf("prefetch:[104]"), scheduled)
+    }
+
+    @Test fun mark_read_offline_shows_in_the_offline_library() = runTest {
+        primeOfflineCopy()
+        server.shutdown()
+        repo.markRead(103, true)
+        // the series fetch left the row at the detail's 2 unread; one more read leaves 1
+        assertEquals(1, offlineLibrary().first { it.id == 12L }.unread)
+        assertTrue(offlineSeries(12).chapters.first { it.id == 103L }.read)
+    }
+
+    @Test fun read_through_online_shows_in_the_offline_copy() = runTest {
+        val d = primeOfflineCopy()
+        server.enqueue(json("read_through_response.json"))
+        repo.markReadThrough(d, d.chapters.first { it.id == 103L })
+        server.shutdown()
+
+        val chapters = offlineSeries(12).chapters
+        assertEquals(listOf(101L, 102L, 103L), chapters.filter { it.read }.map { it.id })
+        assertEquals(1, offlineLibrary().first { it.id == 12L }.unread)
+    }
+
+    @Test fun status_change_online_shows_in_the_offline_copy() = runTest {
+        primeOfflineCopy()
+        server.enqueue(json("series.json")) // status -> paused
+        repo.setStatus(12, "paused")
+        server.shutdown()
+
+        assertEquals("paused", offlineSeries(12).status)
+        assertEquals("paused", offlineLibrary().first { it.id == 12L }.status)
+        assertEquals("sources survive a Series without them", listOf("asura", "mangack"), offlineSeries(12).sources)
+    }
+
+    @Test fun up_to_date_online_marks_every_chapter_read_offline() = runTest {
+        primeOfflineCopy()
+        server.enqueue(MockResponse().setBody(Fixtures.read("series.json").replace("paused", "up_to_date")))
+        repo.setStatus(12, "up_to_date")
+        server.shutdown()
+
+        assertTrue(offlineSeries(12).chapters.all { it.read })
+    }
+
+    @Test fun delete_series_drops_it_from_the_offline_library() = runTest {
+        val d = primeOfflineCopy()
+        server.enqueue(MockResponse().setResponseCode(204))
+        repo.deleteSeries(d)
+        server.shutdown()
+
+        assertEquals(listOf(7L), offlineLibrary().map { it.id })
+    }
+
+    @Test fun merge_drops_the_merged_series_from_the_offline_library() = runTest {
+        primeOfflineCopy()
+        server.enqueue(json("series_detail.json"))
+        repo.mergeSeries(keep = 12, from = 7)
+        server.shutdown()
+
+        assertEquals(listOf(12L), offlineLibrary().map { it.id })
+        assertEquals(listOf("asura", "mangack"), offlineLibrary().single().sources)
+    }
+
+    @Test fun added_series_is_in_the_offline_library() = runTest {
+        server.enqueue(MockResponse().setBody("[]"))
+        repo.library()
+        server.enqueue(json("series_detail.json"))
+        repo.add(SearchHit("Solo Leveling: Ragnarok", "asura", "https://example.org/sl"))
+        server.shutdown()
+
+        assertEquals(listOf(12L), offlineLibrary().map { it.id })
+    }
+
+    @Test fun flushed_marks_show_in_the_offline_copy() = runTest {
+        primeOfflineCopy()
+        repo.queue.enqueue(103, true)
+        server.enqueue(json("read_response.json"))
+        repo.flushQueue()
+        server.shutdown()
+
+        assertEquals(1, offlineLibrary().first { it.id == 12L }.unread)
+    }
+
+    @Test fun a_fetch_syncs_the_read_flag_of_prefetched_chapters() = runTest {
+        repo.pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true, read = true))
+        server.enqueue(json("series_detail.json")) // 103 unread on the server
+        repo.series(12)
+        assertFalse(repo.pageCache.meta(103)!!.read)
+    }
+
 }

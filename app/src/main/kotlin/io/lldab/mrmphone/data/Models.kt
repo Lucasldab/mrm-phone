@@ -57,11 +57,14 @@ data class SeriesDetail(
     /** [sources], or just [source] from a server that predates them. */
     val allSources: List<String> get() = sources.ifEmpty { listOf(source) }
 
-    /** Copy with the series fields replaced (after a status/read call returned a fresh Series). */
+    /**
+     * Copy with the series fields replaced (after a status/read call returned a
+     * fresh Series). Sources are kept when [s] carries none (read responses).
+     */
     fun withSeries(s: Series) = copy(
         title = s.title, source = s.source, status = s.status, pubStatus = s.pubStatus,
         unread = s.unread, total = s.total, cover = s.cover, failing = s.failing, note = s.note,
-        sources = s.sources,
+        sources = s.sources.ifEmpty { sources },
     )
 }
 
