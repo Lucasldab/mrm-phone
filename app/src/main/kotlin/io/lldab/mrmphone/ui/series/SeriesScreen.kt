@@ -330,7 +330,7 @@ private fun Header(d: SeriesDetail, vm: SeriesViewModel, firstUnread: Chapter?, 
                 Meta("unread", "${d.unread} / ${d.total}")
             }
         }
-        if (d.warn()) {
+        if (d.warn) {
             Hint("⚠ ${d.note ?: "failing to poll"}", Modifier.padding(top = 8.dp), color = c.error)
         }
         d.description?.takeIf { it.isNotBlank() }?.let { text ->
@@ -353,8 +353,6 @@ private fun Header(d: SeriesDetail, vm: SeriesViewModel, firstUnread: Chapter?, 
     }
     HorizontalDivider(color = c.surfaceVariant)
 }
-
-private fun SeriesDetail.warn() = failing || note != null
 
 @Composable
 private fun DeleteDialog(title: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {

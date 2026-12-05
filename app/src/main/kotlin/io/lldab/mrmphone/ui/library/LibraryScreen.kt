@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.lldab.mrmphone.data.AppContainer
 import io.lldab.mrmphone.data.Series
+import io.lldab.mrmphone.data.Urls
 import io.lldab.mrmphone.ui.common.BarIcon
 import io.lldab.mrmphone.ui.common.Cover
 import io.lldab.mrmphone.ui.common.Hint
@@ -192,7 +193,7 @@ private fun SeriesCell(s: Series, vm: LibraryViewModel, onOpen: (Long) -> Unit) 
 }
 
 private fun vmCover(vm: LibraryViewModel, s: Series): String =
-    io.lldab.mrmphone.data.Urls.resolve(vm.settings.value.serverUrl, s.cover)
+    Urls.resolve(vm.settings.value.serverUrl, s.cover)
 
 @Composable
 private fun NotConfigured(onSettings: () -> Unit) {

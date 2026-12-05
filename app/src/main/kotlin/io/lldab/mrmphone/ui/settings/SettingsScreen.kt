@@ -40,6 +40,7 @@ import androidx.lifecycle.viewModelScope
 import io.lldab.mrmphone.BuildConfig
 import io.lldab.mrmphone.data.AppContainer
 import io.lldab.mrmphone.data.AppSettings
+import io.lldab.mrmphone.data.Prefetch
 import io.lldab.mrmphone.data.Urls
 import io.lldab.mrmphone.ui.common.ChipRow
 import io.lldab.mrmphone.ui.common.Hint
@@ -164,7 +165,7 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
             SectionLabel("prefetch")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "download the next ${io.lldab.mrmphone.data.Prefetch.COUNT} unread chapters",
+                    "download the next ${Prefetch.COUNT} unread chapters",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.onSurface,
                     modifier = Modifier.weight(1f),

@@ -50,6 +50,8 @@ data class SeriesDetail(
     val chapters: List<Chapter> = emptyList(),
     val sources: List<String> = emptyList(),
 ) {
+    val warn: Boolean get() = failing || note != null
+
     fun toSeries() = Series(
         id, title, source, status, pubStatus, unread, total, cover, failing, note, sources = sources,
     )
