@@ -204,8 +204,9 @@ class SeriesViewModel(private val c: AppContainer, val id: Long) : ViewModel() {
                 val queuedMessage = "$label · queued (offline)"
                 _state.update { it.copy(message = queuedMessage) }
                 c.repository.queuedChapters.first { ch.id !in it }
-                showLocal()
                 _state.update { if (it.message == queuedMessage) it.copy(message = "$label · sent") else it }
+                // The send proved the server is back: drop the offline copy.
+                load()
             } catch (e: Exception) {
                 _state.update { it.copy(message = "! ${errorText(e)}") }
             }
