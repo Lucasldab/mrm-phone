@@ -75,6 +75,7 @@ import io.lldab.mrmphone.ui.errorText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -119,11 +120,19 @@ class ReaderViewModel(private val c: AppContainer, val seriesId: Long, val chapt
         _state.update { it.copy(markedRead = true) }
         if (chapter?.read == true) return
         viewModelScope.launch {
-            val message = runCatching { c.repository.markRead(chapterId, true) }.fold(
-                onSuccess = { if (it == null) "marked read · queued (offline)" else "marked read" },
-                onFailure = { "! ${errorText(it)}" },
-            )
-            _state.update { it.copy(message = message) }
+            val queued = runCatching { c.repository.markRead(chapterId, true) == null }
+                .getOrElse { e ->
+                    _state.update { it.copy(message = "! ${errorText(e)}") }
+                    return@launch
+                }
+            if (!queued) {
+                _state.update { it.copy(message = "marked read") }
+                return@launch
+            }
+            val queuedMessage = "marked read · queued (offline)"
+            _state.update { it.copy(message = queuedMessage) }
+            c.repository.queuedChapters.first { chapterId !in it }
+            _state.update { if (it.message == queuedMessage) it.copy(message = "marked read · sent") else it }
         }
     }
 

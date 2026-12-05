@@ -63,6 +63,7 @@ import io.lldab.mrmphone.ui.theme.READ_ALPHA
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -196,7 +197,15 @@ class SeriesViewModel(private val c: AppContainer, val id: Long) : ViewModel() {
             try {
                 val queued = c.repository.markRead(ch.id, target) == null
                 showLocal()
-                _state.update { it.copy(message = if (queued) "$label · queued (offline)" else label) }
+                if (!queued) {
+                    _state.update { it.copy(message = label) }
+                    return@launch
+                }
+                val queuedMessage = "$label · queued (offline)"
+                _state.update { it.copy(message = queuedMessage) }
+                c.repository.queuedChapters.first { ch.id !in it }
+                showLocal()
+                _state.update { if (it.message == queuedMessage) it.copy(message = "$label · sent") else it }
             } catch (e: Exception) {
                 _state.update { it.copy(message = "! ${errorText(e)}") }
             }

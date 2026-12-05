@@ -37,6 +37,20 @@ class ReadQueueTest {
         assertEquals(listOf(false), q.pending().map { it.read })
     }
 
+    @Test fun chapters_follow_enqueue_and_remove() {
+        val f = File(tmp.root, "q.json")
+        val q = queue(f)
+        assertEquals(emptySet<Long>(), q.chapters.value)
+        val e = q.enqueue(1, true)
+        q.enqueue(2, false)
+        assertEquals(setOf(1L, 2L), q.chapters.value)
+        q.remove(e)
+        assertEquals(setOf(2L), q.chapters.value)
+        assertEquals("a new instance starts from the file", setOf(2L), queue(f).chapters.value)
+        q.removeChapter(2)
+        assertEquals(emptySet<Long>(), q.chapters.value)
+    }
+
     @Test fun corrupt_file_is_set_aside_not_fatal() {
         val f = File(tmp.root, "q.json").apply { writeText("{not json") }
         assertTrue(queue(f).pending().isEmpty())

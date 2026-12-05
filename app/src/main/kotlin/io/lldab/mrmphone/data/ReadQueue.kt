@@ -1,5 +1,8 @@
 package io.lldab.mrmphone.data
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
@@ -17,6 +20,11 @@ class ReadQueue(private val file: File) {
     data class Entry(val chapterId: Long, val read: Boolean, val seq: Long)
 
     private val lock = Any()
+
+    private val _chapters = MutableStateFlow(load().map { it.chapterId }.toSet())
+
+    /** Chapters with a mark still waiting to be sent; changes as marks are queued and sent. */
+    val chapters: StateFlow<Set<Long>> = _chapters.asStateFlow()
 
     fun pending(): List<Entry> = synchronized(lock) { load() }
 
@@ -62,6 +70,7 @@ class ReadQueue(private val file: File) {
             file.delete()
             if (!tmp.renameTo(file)) throw IOException("could not write ${file.path}")
         }
+        _chapters.value = list.map { it.chapterId }.toSet()
     }
 }
 

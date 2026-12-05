@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -260,6 +261,9 @@ class Repository(
 
     /** Read marks waiting for a connection. */
     fun queuedMarks(): Int = queue.pending().size
+
+    /** Chapters whose read mark is waiting for a connection, as it changes. */
+    val queuedChapters: StateFlow<Set<Long>> get() = queue.chapters
 
     /** At start: schedule a flush if marks were left queued. */
     fun flushIfQueued() {
