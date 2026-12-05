@@ -1,10 +1,11 @@
 package io.lldab.mrmphone.data
 
+import io.lldab.mrmphone.BuildConfig
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object Urls {
-    const val DEFAULT_SERVER = "http://hearth.tailda34b8.ts.net:8102"
+    const val DEFAULT_SERVER = BuildConfig.DEFAULT_SERVER
 
     /**
      * Resolve a server path like "/api/series/3/cover" against the server URL.

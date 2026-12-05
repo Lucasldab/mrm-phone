@@ -19,6 +19,9 @@ android {
         versionName = "0.1.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en")
+        buildConfigField("String", "DEFAULT_SERVER", "\"http://hearth.tailda34b8.ts.net:8102\"")
+        buildConfigField("String", "DEEP_LINK_SCHEME", "\"mrmphone\"")
+        manifestPlaceholders["deepLinkScheme"] = "mrmphone"
     }
 
     testOptions {
@@ -49,8 +52,16 @@ android {
     }
 
     buildTypes {
+        // Side-by-side verification build: own package, own deep-link scheme,
+        // and a local server (adb reverse) instead of hearth, so it can sit
+        // next to the release app without touching it or the real library.
         debug {
             isMinifyEnabled = false
+            applicationIdSuffix = ".verify"
+            versionNameSuffix = "-verify"
+            buildConfigField("String", "DEFAULT_SERVER", "\"http://127.0.0.1:18102\"")
+            buildConfigField("String", "DEEP_LINK_SCHEME", "\"mrmphone-verify\"")
+            manifestPlaceholders["deepLinkScheme"] = "mrmphone-verify"
         }
         release {
             signingConfigs.getByName("release").storeFile?.let {

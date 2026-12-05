@@ -9,7 +9,10 @@ sealed interface DeepLink {
         /** mrmphone://series/{id} and mrmphone://library; anything else is null. */
         fun parse(uri: String?): DeepLink? {
             if (uri == null) return null
-            val rest = uri.trim().removePrefix("mrmphone://").takeIf { it != uri.trim() } ?: return null
+            val t = uri.trim()
+            val prefix = listOf("mrmphone://", "${BuildConfig.DEEP_LINK_SCHEME}://").firstOrNull { t.startsWith(it) }
+                ?: return null
+            val rest = t.removePrefix(prefix)
             val parts = rest.substringBefore('?').substringBefore('#').trim('/').split('/')
             return when {
                 parts.size == 1 && parts[0] == "library" -> Library
