@@ -15,8 +15,8 @@ android {
         applicationId = "io.lldab.mrmphone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.10"
+        versionCode = 12
+        versionName = "0.1.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en")
         buildConfigField("String", "DEFAULT_SERVER", "\"http://hearth.tailda34b8.ts.net:8102\"")
