@@ -73,8 +73,8 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     fun refreshStats() {
         viewModelScope.launch {
-            val bytes = withContext(Dispatchers.IO) { c.repository.pageCache.totalBytes() }
-            val queued = withContext(Dispatchers.IO) { c.repository.queue.pending().size }
+            val bytes = withContext(Dispatchers.IO) { c.repository.cacheBytes() }
+            val queued = withContext(Dispatchers.IO) { c.repository.queuedMarks() }
             _ui.update { it.copy(cacheBytes = bytes, queued = queued) }
         }
     }
@@ -101,7 +101,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun clearCache() = viewModelScope.launch {
-        withContext(Dispatchers.IO) { c.repository.pageCache.clear() }
+        withContext(Dispatchers.IO) { c.repository.clearCache() }
         refreshStats()
     }
 

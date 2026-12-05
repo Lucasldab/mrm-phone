@@ -45,8 +45,8 @@ const val PAGE_DOWNLOADS = 4
 
 class Repository(
     private val api: ApiClient,
-    val queue: ReadQueue,
-    val pageCache: PageCache,
+    private val queue: ReadQueue,
+    private val pageCache: PageCache,
     private val responses: ResponseCache,
     private val scheduler: WorkScheduler,
     private val settings: () -> AppSettings,
@@ -241,6 +241,11 @@ class Repository(
     /** Evict prefetched pages down to [capMb], sparing chapters open in the reader. */
     fun trimCache(capMb: Int) = enforce(capMb)
 
+    /** Drop every prefetched page except those of chapters open in the reader. */
+    fun clearCache() = enforce(0)
+
+    fun cacheBytes(): Long = pageCache.totalBytes()
+
     private fun enforce(capMb: Int, protect: Set<Long> = emptySet()) {
         pageCache.enforce(capMb * 1024L * 1024L, protect + open)
     }
@@ -252,6 +257,14 @@ class Repository(
     }
 
     suspend fun health(): Health = api.health()
+
+    /** Read marks waiting for a connection. */
+    fun queuedMarks(): Int = queue.pending().size
+
+    /** At start: schedule a flush if marks were left queued. */
+    fun flushIfQueued() {
+        if (!queue.isEmpty()) scheduler.scheduleFlush()
+    }
 
     suspend fun flushQueue(): ReadQueueFlusher.Result =
         ReadQueueFlusher.flush(queue) { id, read ->

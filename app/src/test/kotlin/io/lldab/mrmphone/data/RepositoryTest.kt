@@ -23,6 +23,8 @@ class RepositoryTest {
     @get:Rule val tmp = TemporaryFolder()
     private lateinit var server: MockWebServer
     private lateinit var repo: Repository
+    private lateinit var queue: ReadQueue
+    private lateinit var pageCache: PageCache
     private var settings = AppSettings()
     private val scheduled = mutableListOf<String>()
 
@@ -34,10 +36,12 @@ class RepositoryTest {
     @Before fun setUp() {
         server = MockWebServer().apply { start() }
         settings = AppSettings(serverUrl = server.url("/").toString().trimEnd('/'), token = "t")
+        queue = ReadQueue(File(tmp.root, "q.json"))
+        pageCache = PageCache(File(tmp.root, "pages"))
         repo = Repository(
             api = ApiClient(buildHttpClient { settings }) { settings },
-            queue = ReadQueue(File(tmp.root, "q.json")),
-            pageCache = PageCache(File(tmp.root, "pages")),
+            queue = queue,
+            pageCache = pageCache,
             responses = ResponseCache(File(tmp.root, "responses")),
             scheduler = scheduler,
             settings = { settings },
@@ -52,55 +56,55 @@ class RepositoryTest {
         server.shutdown() // hearth unreachable
         val result = repo.markRead(103, true)
         assertNull(result)
-        assertEquals(listOf(103L to true), repo.queue.pending().map { it.chapterId to it.read })
+        assertEquals(listOf(103L to true), queue.pending().map { it.chapterId to it.read })
         assertEquals(listOf("flush"), scheduled)
     }
 
     @Test fun mark_read_online_clears_a_stale_queued_mark() = runTest {
-        repo.queue.enqueue(103, false)
+        queue.enqueue(103, false)
         server.enqueue(json("read_response.json"))
         val s = repo.markRead(103, true)
         assertEquals(1, s!!.unread)
-        assertTrue(repo.queue.isEmpty())
+        assertTrue(queue.isEmpty())
     }
 
     @Test fun read_through_clears_queued_marks_up_to_the_chapter_only() = runTest {
         server.enqueue(json("series_detail.json"))
         val d = repo.series(12).value
-        repo.queue.enqueue(102, false)
-        repo.queue.enqueue(104, false)
+        queue.enqueue(102, false)
+        queue.enqueue(104, false)
 
         server.enqueue(json("read_through_response.json"))
         val r = repo.markReadThrough(d, d.chapters.first { it.id == 103L })
 
         assertEquals(3, r.marked)
-        assertEquals(listOf(104L), repo.queue.pending().map { it.chapterId })
+        assertEquals(listOf(104L), queue.pending().map { it.chapterId })
     }
 
     @Test fun read_through_marks_prefetched_copies_up_to_the_chapter_only() = runTest {
         server.enqueue(json("series_detail.json"))
         val d = repo.series(12).value
-        repo.pageCache.writeMeta(PageCache.Meta(102, seriesId = 12, pageCount = 1, complete = true, read = false))
-        repo.pageCache.writeMeta(PageCache.Meta(104, seriesId = 12, pageCount = 1, complete = true, read = false))
+        pageCache.writeMeta(PageCache.Meta(102, seriesId = 12, pageCount = 1, complete = true, read = false))
+        pageCache.writeMeta(PageCache.Meta(104, seriesId = 12, pageCount = 1, complete = true, read = false))
 
         server.enqueue(json("read_through_response.json"))
         repo.markReadThrough(d, d.chapters.first { it.id == 103L })
 
-        assertTrue(repo.pageCache.meta(102)!!.read)
-        assertFalse(repo.pageCache.meta(104)!!.read)
+        assertTrue(pageCache.meta(102)!!.read)
+        assertFalse(pageCache.meta(104)!!.read)
     }
 
     @Test fun read_through_offline_fails_and_queues_nothing() = runTest {
         server.enqueue(json("series_detail.json"))
         val d = repo.series(12).value
-        repo.queue.enqueue(102, false)
+        queue.enqueue(102, false)
         server.shutdown()
 
         assertThrows(java.io.IOException::class.java) {
             kotlinx.coroutines.runBlocking { repo.markReadThrough(d, d.chapters.first { it.id == 103L }) }
         }
 
-        assertEquals(listOf(102L to false), repo.queue.pending().map { it.chapterId to it.read })
+        assertEquals(listOf(102L to false), queue.pending().map { it.chapterId to it.read })
         assertTrue(scheduled.isEmpty())
     }
 
@@ -108,7 +112,7 @@ class RepositoryTest {
         server.enqueue(json("series_detail.json"))
         assertEquals(false, repo.series(12).offline)
         server.shutdown()
-        repo.queue.enqueue(104, true)
+        queue.enqueue(104, true)
         val r = repo.series(12)
         assertTrue(r.offline)
         assertTrue(r.value.chapters.first { it.id == 104L }.read)
@@ -153,10 +157,10 @@ class RepositoryTest {
     @Test fun download_chapter_fetches_a_few_pages_at_once_in_their_places() = runTest {
         val maxInFlight = pageServer(count = 10)
         repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
-        assertTrue(repo.pageCache.isComplete(103))
+        assertTrue(pageCache.isComplete(103))
         assertTrue("pages overlapped: ${maxInFlight.get()}", maxInFlight.get() > 1)
         assertTrue("at most $PAGE_DOWNLOADS: ${maxInFlight.get()}", maxInFlight.get() <= PAGE_DOWNLOADS)
-        (0 until 10).forEach { assertEquals("page$it", repo.pageCache.pageFile(103, it).readText()) }
+        (0 until 10).forEach { assertEquals("page$it", pageCache.pageFile(103, it).readText()) }
     }
 
     @Test fun download_chapter_failure_is_rethrown_and_leaves_it_incomplete() = runTest {
@@ -165,22 +169,22 @@ class RepositoryTest {
             kotlinx.coroutines.runBlocking { repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103)) }
         }
         assertEquals(500, e.code)
-        assertFalse(repo.pageCache.isComplete(103))
-        assertNull(repo.pageCache.localPage(103, 2))
+        assertFalse(pageCache.isComplete(103))
+        assertNull(pageCache.localPage(103, 2))
 
         // A retry fetches only what is missing and completes the chapter.
-        val missing = (0 until 6).count { repo.pageCache.localPage(103, it) == null }
+        val missing = (0 until 6).count { pageCache.localPage(103, it) == null }
         val before = server.requestCount
         pageServer(count = 6)
         repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
-        assertTrue(repo.pageCache.isComplete(103))
+        assertTrue(pageCache.isComplete(103))
         assertEquals("page list + missing pages only", 1 + missing, server.requestCount - before)
     }
 
     @Test fun download_chapter_fills_cache_and_pages_then_come_from_disk() = runTest {
         pageServer(count = 3)
         repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
-        assertTrue(repo.pageCache.isComplete(103))
+        assertTrue(pageCache.isComplete(103))
         server.shutdown()
         val pages = repo.pages(103)
         assertEquals(3, pages.size)
@@ -197,11 +201,11 @@ class RepositoryTest {
     @Test fun delete_series_clears_its_local_state_only() = runTest {
         server.enqueue(json("series_detail.json"))
         val d = repo.series(12).value
-        repo.queue.enqueue(104, true)
-        repo.pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true))
-        repo.pageCache.writePage(103, 0, "p".toByteArray())
-        repo.pageCache.writeMeta(PageCache.Meta(900, seriesId = 99, pageCount = 1, complete = true))
-        repo.pageCache.writePage(900, 0, "q".toByteArray())
+        queue.enqueue(104, true)
+        pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true))
+        pageCache.writePage(103, 0, "p".toByteArray())
+        pageCache.writeMeta(PageCache.Meta(900, seriesId = 99, pageCount = 1, complete = true))
+        pageCache.writePage(900, 0, "q".toByteArray())
 
         server.enqueue(MockResponse().setResponseCode(204))
         repo.deleteSeries(d)
@@ -209,9 +213,9 @@ class RepositoryTest {
         val req = server.let { it.takeRequest(); it.takeRequest() }
         assertEquals("DELETE", req.method)
         assertEquals("/api/series/12", req.path)
-        assertTrue(repo.queue.isEmpty())
-        assertFalse(repo.pageCache.isComplete(103))
-        assertTrue("other series keeps its pages", repo.pageCache.isComplete(900))
+        assertTrue(queue.isEmpty())
+        assertFalse(pageCache.isComplete(103))
+        assertTrue("other series keeps its pages", pageCache.isComplete(900))
         server.shutdown()
         assertThrows(java.io.IOException::class.java) { kotlinx.coroutines.runBlocking { repo.series(12) } }
     }
@@ -219,10 +223,10 @@ class RepositoryTest {
     @Test fun delete_series_offline_fails_and_keeps_everything() = runTest {
         server.enqueue(json("series_detail.json"))
         val d = repo.series(12).value
-        repo.queue.enqueue(104, true)
+        queue.enqueue(104, true)
         server.shutdown()
         assertThrows(java.io.IOException::class.java) { kotlinx.coroutines.runBlocking { repo.deleteSeries(d) } }
-        assertFalse(repo.queue.isEmpty())
+        assertFalse(queue.isEmpty())
         assertTrue(repo.series(12).offline)
     }
 
@@ -329,7 +333,7 @@ class RepositoryTest {
 
     @Test fun flushed_marks_show_in_the_offline_copy() = runTest {
         primeOfflineCopy()
-        repo.queue.enqueue(103, true)
+        queue.enqueue(103, true)
         server.enqueue(json("read_response.json"))
         repo.flushQueue()
         server.shutdown()
@@ -340,8 +344,8 @@ class RepositoryTest {
     @Test fun marks_queued_when_the_library_is_fetched_count_in_it() = runTest {
         server.enqueue(json("series_detail.json"))
         repo.series(12)
-        repo.queue.enqueue(103, true) // unread on the server: one fewer unread
-        repo.queue.enqueue(101, true) // already read there: no change
+        queue.enqueue(103, true) // unread on the server: one fewer unread
+        queue.enqueue(101, true) // already read there: no change
         server.enqueue(json("library.json")) // series 12 at 3 unread
 
         assertEquals(2, repo.library().value.first { it.id == 12L }.unread)
@@ -352,7 +356,7 @@ class RepositoryTest {
     @Test fun marks_queued_when_a_series_is_fetched_count_in_it() = runTest {
         server.enqueue(json("library.json"))
         repo.library()
-        repo.queue.enqueue(103, true)
+        queue.enqueue(103, true)
         server.enqueue(json("series_detail.json")) // 2 unread: 103, 104
 
         val d = repo.series(12).value
@@ -365,7 +369,7 @@ class RepositoryTest {
 
     @Test fun a_queued_mark_counts_once_after_it_is_flushed() = runTest {
         primeOfflineCopy()
-        repo.queue.enqueue(103, true)
+        queue.enqueue(103, true)
         server.enqueue(json("read_response.json")) // 1 unread
         repo.flushQueue()
         server.shutdown()
@@ -403,25 +407,53 @@ class RepositoryTest {
     }
 
     @Test fun a_fetch_syncs_the_read_flag_of_prefetched_chapters() = runTest {
-        repo.pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true, read = true))
+        pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true, read = true))
         server.enqueue(json("series_detail.json")) // 103 unread on the server
         repo.series(12)
-        assertFalse(repo.pageCache.meta(103)!!.read)
+        assertFalse(pageCache.meta(103)!!.read)
     }
 
     @Test fun the_chapter_open_in_the_reader_is_never_evicted() = runTest {
-        repo.pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true))
-        repo.pageCache.writePage(103, 0, "p".toByteArray())
-        repo.pageCache.writeMeta(PageCache.Meta(104, seriesId = 12, pageCount = 1, complete = true))
-        repo.pageCache.writePage(104, 0, "q".toByteArray())
+        pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true))
+        pageCache.writePage(103, 0, "p".toByteArray())
+        pageCache.writeMeta(PageCache.Meta(104, seriesId = 12, pageCount = 1, complete = true))
+        pageCache.writePage(104, 0, "q".toByteArray())
 
         repo.pages(103) // open in the reader
         repo.trimCache(capMb = 0)
-        assertTrue(repo.pageCache.isComplete(103))
-        assertFalse(repo.pageCache.isComplete(104))
+        assertTrue(pageCache.isComplete(103))
+        assertFalse(pageCache.isComplete(104))
 
         repo.closeChapter(103)
         repo.trimCache(capMb = 0)
-        assertFalse(repo.pageCache.isComplete(103))
+        assertFalse(pageCache.isComplete(103))
+    }
+
+    @Test fun clearing_the_cache_spares_the_open_chapter() = runTest {
+        pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true))
+        pageCache.writePage(103, 0, "p".toByteArray())
+        pageCache.writeMeta(PageCache.Meta(104, seriesId = 12, pageCount = 1, complete = true))
+        pageCache.writePage(104, 0, "q".toByteArray())
+
+        repo.pages(103) // open in the reader
+        repo.clearCache()
+        assertTrue(pageCache.isComplete(103))
+        assertFalse(pageCache.isComplete(104))
+        assertEquals(pageCache.totalBytes(), repo.cacheBytes())
+
+        repo.closeChapter(103)
+        repo.clearCache()
+        assertEquals(0, repo.cacheBytes())
+    }
+
+    @Test fun flush_at_start_only_with_marks_queued() = runTest {
+        repo.flushIfQueued()
+        assertTrue(scheduled.isEmpty())
+        assertEquals(0, repo.queuedMarks())
+
+        queue.enqueue(103, true)
+        repo.flushIfQueued()
+        assertEquals(listOf("flush"), scheduled)
+        assertEquals(1, repo.queuedMarks())
     }
 }

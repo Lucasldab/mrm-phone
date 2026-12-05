@@ -130,8 +130,4 @@ class PageCache(private val root: File, private val clock: () -> Long = System::
         victims.forEach { delete(it.chapterId) }
         return victims.map { it.chapterId }
     }
-
-    fun clear() {
-        root.deleteRecursively()
-    }
 }

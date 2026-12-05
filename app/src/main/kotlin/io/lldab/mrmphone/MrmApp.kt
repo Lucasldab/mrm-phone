@@ -20,7 +20,7 @@ class MrmApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this, appScope)
-        if (!container.repository.queue.isEmpty()) container.scheduler.scheduleFlush()
+        container.repository.flushIfQueued()
     }
 
     // Coil fetches through the app's OkHttp client, so covers and pages get
