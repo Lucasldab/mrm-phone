@@ -97,5 +97,26 @@ class ReadQueueTest {
         assertEquals(listOf(2L), sent)
         assertFalse(r.retry)
         assertTrue(q.isEmpty())
+        assertTrue(q.wasDropped(1))
+        assertFalse(q.wasDropped(2))
+    }
+
+    @Test fun remarking_a_dropped_chapter_clears_the_flag() = runTest {
+        val q = queue()
+        q.enqueue(1, true)
+        ReadQueueFlusher.flush(q) { _, _ -> throw ApiException(404, "no such chapter") }
+        q.enqueue(1, false)
+        assertFalse(q.wasDropped(1))
+    }
+
+    @Test fun flush_keeps_marks_when_the_token_is_refused() = runTest {
+        for (code in listOf(401, 403)) {
+            val q = queue(File(tmp.root, "q$code.json"))
+            q.enqueue(1, true)
+            val r = ReadQueueFlusher.flush(q) { _, _ -> throw ApiException(code, "unauthorized") }
+            assertTrue("$code retries", r.retry)
+            assertEquals("$code keeps the mark", 1, q.pending().size)
+            assertFalse(q.wasDropped(1))
+        }
     }
 }

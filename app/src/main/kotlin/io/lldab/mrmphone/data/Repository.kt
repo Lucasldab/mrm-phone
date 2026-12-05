@@ -265,6 +265,9 @@ class Repository(
     /** Chapters whose read mark is waiting for a connection, as it changes. */
     val queuedChapters: StateFlow<Set<Long>> get() = queue.chapters
 
+    /** Whether the last queued mark for [chapterId] was refused by the server instead of sent. */
+    fun markWasDropped(chapterId: Long): Boolean = queue.wasDropped(chapterId)
+
     /** At start: schedule a flush if marks were left queued. */
     fun flushIfQueued() {
         if (!queue.isEmpty()) scheduler.scheduleFlush()

@@ -132,7 +132,8 @@ class ReaderViewModel(private val c: AppContainer, val seriesId: Long, val chapt
             val queuedMessage = "marked read · queued (offline)"
             _state.update { it.copy(message = queuedMessage) }
             c.repository.queuedChapters.first { chapterId !in it }
-            _state.update { if (it.message == queuedMessage) it.copy(message = "marked read · sent") else it }
+            val outcome = if (c.repository.markWasDropped(chapterId)) "refused by the server" else "sent"
+            _state.update { if (it.message == queuedMessage) it.copy(message = "marked read · $outcome") else it }
         }
     }
 

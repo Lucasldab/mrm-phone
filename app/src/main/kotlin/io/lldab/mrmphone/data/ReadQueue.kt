@@ -26,6 +26,15 @@ class ReadQueue(private val file: File) {
     /** Chapters with a mark still waiting to be sent; changes as marks are queued and sent. */
     val chapters: StateFlow<Set<Long>> = _chapters.asStateFlow()
 
+    /**
+     * Chapters whose last queued mark the server refused for good (see
+     * [ReadQueueFlusher]), so a screen waiting on [chapters] can tell a
+     * dropped mark from a sent one. In memory only; re-marking clears it.
+     */
+    private val dropped = mutableSetOf<Long>()
+
+    fun wasDropped(chapterId: Long): Boolean = synchronized(lock) { chapterId in dropped }
+
     fun pending(): List<Entry> = synchronized(lock) { load() }
 
     fun isEmpty(): Boolean = pending().isEmpty()
@@ -34,6 +43,7 @@ class ReadQueue(private val file: File) {
         val list = load()
         val seq = (list.maxOfOrNull { it.seq } ?: 0L) + 1
         val entry = Entry(chapterId, read, seq)
+        dropped -= chapterId
         save(list.filter { it.chapterId != chapterId } + entry)
         entry
     }
@@ -42,6 +52,15 @@ class ReadQueue(private val file: File) {
     fun remove(entry: Entry) = synchronized(lock) {
         val list = load()
         if (list.any { it == entry }) save(list.filter { it != entry })
+    }
+
+    /** Drop [entry] because the server refused it for good; [wasDropped] reports it. */
+    fun drop(entry: Entry) = synchronized(lock) {
+        val list = load()
+        if (list.any { it == entry }) {
+            dropped += entry.chapterId
+            save(list.filter { it != entry })
+        }
     }
 
     /** Drop whatever is queued for a chapter (a direct send just superseded it). */
@@ -79,8 +98,10 @@ object ReadQueueFlusher {
 
     /**
      * Send every queued mark in order. A network failure (or a 5xx) stops the
-     * flush and asks for a retry, keeping the rest; a permanent 4xx (chapter
-     * deleted on the server) drops that entry so it cannot block the queue.
+     * flush and asks for a retry, keeping the rest, and so does a 401/403: a
+     * wrong or rotated token must not throw marks away. Any other permanent
+     * 4xx (chapter deleted on the server) drops that entry so it cannot block
+     * the queue.
      */
     suspend fun flush(queue: ReadQueue, send: suspend (chapterId: Long, read: Boolean) -> Unit): Result {
         var sent = 0
@@ -91,8 +112,8 @@ object ReadQueueFlusher {
                 queue.remove(e)
                 sent++
             } catch (ex: ApiException) {
-                if (ex.permanent) {
-                    queue.remove(e)
+                if (ex.permanent && !ex.unauthorized) {
+                    queue.drop(e)
                     dropped++
                 } else {
                     return Result(sent, dropped, retry = true)

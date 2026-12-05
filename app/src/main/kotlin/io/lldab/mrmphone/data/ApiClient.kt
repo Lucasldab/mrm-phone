@@ -19,6 +19,9 @@ import java.util.concurrent.TimeUnit
 class ApiException(val code: Int, message: String) : IOException(message) {
     /** 4xx other than 408/429 will not get better by retrying. */
     val permanent: Boolean get() = code in 400..499 && code != 408 && code != 429
+
+    /** The token was refused: fixable in settings, not a property of the request. */
+    val unauthorized: Boolean get() = code == 401 || code == 403
 }
 
 /**
