@@ -337,6 +337,53 @@ class RepositoryTest {
         assertEquals(1, offlineLibrary().first { it.id == 12L }.unread)
     }
 
+    @Test fun marks_queued_when_the_library_is_fetched_count_in_it() = runTest {
+        server.enqueue(json("series_detail.json"))
+        repo.series(12)
+        repo.queue.enqueue(103, true) // unread on the server: one fewer unread
+        repo.queue.enqueue(101, true) // already read there: no change
+        server.enqueue(json("library.json")) // series 12 at 3 unread
+
+        assertEquals(2, repo.library().value.first { it.id == 12L }.unread)
+        server.shutdown()
+        assertEquals(2, offlineLibrary().first { it.id == 12L }.unread)
+    }
+
+    @Test fun marks_queued_when_a_series_is_fetched_count_in_it() = runTest {
+        server.enqueue(json("library.json"))
+        repo.library()
+        repo.queue.enqueue(103, true)
+        server.enqueue(json("series_detail.json")) // 2 unread: 103, 104
+
+        val d = repo.series(12).value
+        assertEquals(1, d.unread)
+        assertEquals(listOf(101L, 102L, 103L), d.chapters.filter { it.read }.map { it.id })
+        server.shutdown()
+        assertEquals(1, offlineSeries(12).unread)
+        assertEquals(1, offlineLibrary().first { it.id == 12L }.unread)
+    }
+
+    @Test fun a_queued_mark_counts_once_after_it_is_flushed() = runTest {
+        primeOfflineCopy()
+        repo.queue.enqueue(103, true)
+        server.enqueue(json("read_response.json")) // 1 unread
+        repo.flushQueue()
+        server.shutdown()
+
+        assertEquals(1, offlineLibrary().first { it.id == 12L }.unread)
+        assertEquals(1, offlineSeries(12).unread)
+    }
+
+    @Test fun an_offline_unmark_counts_in_the_offline_copy() = runTest {
+        primeOfflineCopy()
+        server.shutdown()
+        repo.markRead(102, false)
+
+        assertEquals(3, offlineLibrary().first { it.id == 12L }.unread)
+        assertEquals(3, offlineSeries(12).unread)
+        assertFalse(offlineSeries(12).chapters.first { it.id == 102L }.read)
+    }
+
     @Test fun a_fetch_syncs_the_read_flag_of_prefetched_chapters() = runTest {
         repo.pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true, read = true))
         server.enqueue(json("series_detail.json")) // 103 unread on the server

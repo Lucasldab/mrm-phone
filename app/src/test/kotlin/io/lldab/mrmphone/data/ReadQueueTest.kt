@@ -37,13 +37,6 @@ class ReadQueueTest {
         assertEquals(listOf(false), q.pending().map { it.read })
     }
 
-    @Test fun overlay_shows_queued_state() {
-        val q = queue()
-        q.enqueue(2, true)
-        val chapters = listOf(Chapter(1, 1.0, null, null, false), Chapter(2, 2.0, null, null, false))
-        assertEquals(listOf(false, true), q.overlay(chapters).map { it.read })
-    }
-
     @Test fun corrupt_file_is_set_aside_not_fatal() {
         val f = File(tmp.root, "q.json").apply { writeText("{not json") }
         assertTrue(queue(f).pending().isEmpty())

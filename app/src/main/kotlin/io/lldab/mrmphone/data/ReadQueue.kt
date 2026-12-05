@@ -42,13 +42,6 @@ class ReadQueue(private val file: File) {
         if (list.any { it.chapterId == chapterId }) save(list.filter { it.chapterId != chapterId })
     }
 
-    /** Chapters with queued marks shown as they will be once flushed. */
-    fun overlay(chapters: List<Chapter>): List<Chapter> {
-        val marks = pending().associate { it.chapterId to it.read }
-        if (marks.isEmpty()) return chapters
-        return chapters.map { c -> marks[c.id]?.let { c.copy(read = it) } ?: c }
-    }
-
     private fun load(): List<Entry> {
         if (!file.exists()) return emptyList()
         return try {

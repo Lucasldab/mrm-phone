@@ -51,7 +51,7 @@ class Repository(
     private val scheduler: WorkScheduler,
     private val settings: () -> AppSettings,
 ) {
-    private val local = LocalLibrary(responses)
+    private val local = LocalLibrary(responses, queue)
 
     /** Chapters open in the reader: never evicted while open. */
     private val open = ConcurrentHashMap.newKeySet<Long>()
@@ -63,7 +63,7 @@ class Repository(
         try {
             val list = api.library()
             local.putLibrary(list)
-            Loaded(list)
+            Loaded(local.library() ?: list)
         } catch (e: IOException) {
             val cached = if (isOffline(e)) local.library() else null
             Loaded(cached ?: throw e, offline = true)
@@ -76,18 +76,18 @@ class Repository(
         } catch (e: IOException) {
             val cached = if (isOffline(e)) local.detail(id) else null
             cached ?: throw e
-            Loaded(cached.copy(chapters = queue.overlay(cached.chapters)), offline = true)
+            Loaded(cached, offline = true)
         }
     }
 
     /**
      * A detail fresh from the server: into the local copy, and the read flags
      * of its prefetched chapters follow it (marks made elsewhere, e.g. the
-     * TUI, change eviction order). Returns it with queued marks overlaid.
+     * TUI, change eviction order). Returns it with queued marks folded in.
      */
     private fun remember(d: SeriesDetail): SeriesDetail {
         local.putDetail(d)
-        val shown = d.copy(chapters = queue.overlay(d.chapters))
+        val shown = local.detail(d.id) ?: d
         shown.chapters.forEach { pageCache.setRead(it.id, it.read) }
         return shown
     }
@@ -153,7 +153,6 @@ class Repository(
         } catch (e: IOException) {
             if (e is ApiException && e.permanent) throw e
             queue.enqueue(chapterId, read)
-            local.seriesOf(chapterId)?.let { local.markChapters(it, setOf(chapterId), read) }
             scheduler.scheduleFlush()
             null
         }

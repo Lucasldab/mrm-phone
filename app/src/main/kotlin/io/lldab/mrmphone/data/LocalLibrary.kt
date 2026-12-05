@@ -5,19 +5,35 @@ import kotlinx.serialization.builtins.ListSerializer
 /**
  * The phone's copy of the library: `library.json` (the rows) and
  * `series-<id>.json` (one detail per series). [Repository] writes every fetch
- * and every change it makes (read marks, status, add, delete, merge) here, so
- * the offline view is the last online view plus what was done since.
+ * and every change the server confirmed (read marks, status, add, delete,
+ * merge) here; read marks still in [queue] are folded in when reading, so
+ * [library] and [detail] show the last server state plus what was done since,
+ * online or offline, whenever that state was fetched.
  *
  * A row is only inserted into `library.json` once that file exists: a lone
  * series fetched before the library would otherwise pose as the whole library.
  */
-internal class LocalLibrary(private val files: ResponseCache) {
+internal class LocalLibrary(private val files: ResponseCache, private val queue: ReadQueue) {
     private val rows = ListSerializer(Series.serializer())
     private val lock = Any()
 
-    fun library(): List<Series>? = synchronized(lock) { readLibrary() }
+    /** The rows, unread counts including queued marks. */
+    fun library(): List<Series>? = synchronized(lock) {
+        val list = readLibrary() ?: return@synchronized null
+        val marks = queuedMarks()
+        if (marks.isEmpty()) return@synchronized list
+        val delta = detailIds().mapNotNull { id -> readDetail(id)?.let { id to fold(it, marks).second } }
+            .filter { it.second != 0 }.toMap()
+        list.map { s -> delta[s.id]?.let { s.copy(unread = (s.unread + it).coerceAtLeast(0)) } ?: s }
+    }
 
-    fun detail(id: Long): SeriesDetail? = synchronized(lock) { readDetail(id) }
+    /** One series, its chapters' read flags and unread count including queued marks. */
+    fun detail(id: Long): SeriesDetail? = synchronized(lock) {
+        val d = readDetail(id) ?: return@synchronized null
+        val (chapters, delta) = fold(d, queuedMarks())
+        if (delta == 0) d.copy(chapters = chapters)
+        else d.copy(chapters = chapters, unread = (d.unread + delta).coerceAtLeast(0))
+    }
 
     fun putLibrary(list: List<Series>) = synchronized(lock) { writeLibrary(list) }
 
@@ -37,26 +53,14 @@ internal class LocalLibrary(private val files: ResponseCache) {
     }
 
     /**
-     * Set the read flag of [chapterIds] in series [seriesId]. With [series]
-     * (the server's answer) its counts are taken as they are; without (an
-     * offline mark) the unread count moves by the chapters that changed.
+     * The server confirmed [chapterIds] of series [seriesId] as [read] and
+     * answered with [series], whose counts are taken as they are.
      */
-    fun markChapters(seriesId: Long, chapterIds: Set<Long>, read: Boolean, series: Series? = null) = synchronized(lock) {
-        val d = readDetail(seriesId)
-        var changed = 0
-        if (d != null) {
-            val chapters = d.chapters.map {
-                if (it.id in chapterIds && it.read != read) { changed++; it.copy(read = read) } else it
-            }
-            writeDetail(d.copy(chapters = chapters))
+    fun markChapters(seriesId: Long, chapterIds: Set<Long>, read: Boolean, series: Series) = synchronized(lock) {
+        readDetail(seriesId)?.let { d ->
+            writeDetail(d.copy(chapters = d.chapters.map { if (it.id in chapterIds) it.copy(read = read) else it }))
         }
-        if (series != null) {
-            putSeries(series)
-        } else if (changed > 0) {
-            val delta = if (read) -changed else changed
-            readDetail(seriesId)?.let { writeDetail(it.copy(unread = (it.unread + delta).coerceAtLeast(0))) }
-            updateRow(seriesId) { old -> old?.copy(unread = (old.unread + delta).coerceAtLeast(0)) }
-        }
+        putSeries(series)
     }
 
     fun remove(id: Long) = synchronized(lock) {
@@ -64,12 +68,22 @@ internal class LocalLibrary(private val files: ResponseCache) {
         readLibrary()?.let { list -> if (list.any { it.id == id }) writeLibrary(list.filter { it.id != id }) }
     }
 
-    /** The series a chapter belongs to, from the cached details. */
-    fun seriesOf(chapterId: Long): Long? = synchronized(lock) {
-        files.names()
-            .mapNotNull { DETAIL.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }
-            .firstOrNull { id -> readDetail(id)?.chapters?.any { it.id == chapterId } == true }
+    private fun queuedMarks(): Map<Long, Boolean> = queue.pending().associate { it.chapterId to it.read }
+
+    /** [d]'s chapters with [marks] applied, and how much that moves its unread count. */
+    private fun fold(d: SeriesDetail, marks: Map<Long, Boolean>): Pair<List<Chapter>, Int> {
+        if (marks.isEmpty()) return d.chapters to 0
+        var delta = 0
+        val chapters = d.chapters.map { c ->
+            val read = marks[c.id]
+            if (read == null || read == c.read) c
+            else { delta += if (read) -1 else 1; c.copy(read = read) }
+        }
+        return chapters to delta
     }
+
+    private fun detailIds(): List<Long> =
+        files.names().mapNotNull { DETAIL.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }
 
     private fun updateRow(id: Long, f: (Series?) -> Series?) {
         val list = readLibrary() ?: return
