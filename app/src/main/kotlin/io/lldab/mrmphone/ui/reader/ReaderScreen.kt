@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,6 +107,9 @@ class ReaderViewModel(private val c: AppContainer, val seriesId: Long, val chapt
             try {
                 val pages = c.repository.pages(chapterId)
                 _state.update { it.copy(pages = pages, loading = false) }
+                // Offline or failing: the copy on screen is all there is.
+                val replaced = runCatching { c.repository.replacedPages(chapterId, pages) }.getOrNull()
+                if (replaced != null) _state.update { it.copy(pages = replaced, message = "pages replaced by the source") }
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = errorText(e)) }
             }
@@ -170,28 +174,31 @@ fun ReaderScreen(vm: ReaderViewModel, onBack: () -> Unit, onChapter: (Long) -> U
                 Hint("! ${state.error}", color = MaterialTheme.colorScheme.error)
                 MrmButton("retry", { vm.load() }, Modifier.padding(top = 12.dp))
             }
-            else -> PageStrip(
-                pages = state.pages,
-                onTap = { barVisible = !barVisible },
-                onScrollDown = { barVisible = false },
-                onLastPageSeen = vm::onLastPageSeen,
-                content = {
-                    Column(
-                        Modifier.fillMaxWidth().padding(24.dp).windowInsetsPadding(WindowInsets.navigationBars),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Hint("end of $title")
-                        state.message?.let { Hint(it, Modifier.padding(top = 4.dp)) }
-                        Spacer(Modifier.height(16.dp))
-                        if (next != null) {
-                            MrmButton("next · ch ${formatChapterNumber(next.number)}", { onChapter(next.id) })
-                        } else {
-                            Hint("no next chapter")
+            // Replaced pages are another chapter: start over at the top.
+            else -> key(state.pages) {
+                PageStrip(
+                    pages = state.pages,
+                    onTap = { barVisible = !barVisible },
+                    onScrollDown = { barVisible = false },
+                    onLastPageSeen = vm::onLastPageSeen,
+                    content = {
+                        Column(
+                            Modifier.fillMaxWidth().padding(24.dp).windowInsetsPadding(WindowInsets.navigationBars),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Hint("end of $title")
+                            state.message?.let { Hint(it, Modifier.padding(top = 4.dp)) }
+                            Spacer(Modifier.height(16.dp))
+                            if (next != null) {
+                                MrmButton("next · ch ${formatChapterNumber(next.number)}", { onChapter(next.id) })
+                            } else {
+                                Hint("no next chapter")
+                            }
+                            MrmOutlinedButton("back to series", onBack, Modifier.padding(top = 8.dp))
                         }
-                        MrmOutlinedButton("back to series", onBack, Modifier.padding(top = 8.dp))
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
 
         AnimatedVisibility(

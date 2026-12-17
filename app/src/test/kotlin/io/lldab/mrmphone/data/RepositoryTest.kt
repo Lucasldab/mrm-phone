@@ -133,17 +133,17 @@ class RepositoryTest {
      * order), page n answering "page<n>" or [failPage] answering 500, and
      * records the most page requests ever in flight at once.
      */
-    private fun pageServer(count: Int, failPage: Int? = null): AtomicInteger {
+    private fun pageServer(count: Int, failPage: Int? = null, revision: String = "1"): AtomicInteger {
         val inFlight = AtomicInteger()
         val maxInFlight = AtomicInteger()
-        val list = (0 until count).joinToString(",") { "\"/api/chapters/103/pages/$it\"" }
+        val list = (0 until count).joinToString(",") { "\"/api/chapters/103/pages/$it?v=$revision\"" }
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 if (path == "/api/chapters/103/pages") {
                     return MockResponse().setBody("""{"chapter_id":103,"pages":[$list]}""")
                 }
-                val n = path.substringAfterLast('/').toInt()
+                val n = path.substringBefore('?').substringAfterLast('/').toInt()
                 maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
                 Thread.sleep(50)
                 inFlight.decrementAndGet()
@@ -190,6 +190,47 @@ class RepositoryTest {
         assertEquals(3, pages.size)
         assertTrue(pages.all { it.model is File })
         assertEquals("page2", (pages[2].model as File).readText())
+    }
+
+    @Test fun a_prefetched_chapter_the_source_replaced_is_swapped_for_the_new_pages() = runTest {
+        pageServer(count = 2)
+        repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
+        val shown = repo.pages(103)
+        assertTrue("opens from disk", shown.all { it.model is File })
+
+        assertNull("same revision: keep them", repo.replacedPages(103, shown))
+        assertTrue(pageCache.isComplete(103))
+
+        pageServer(count = 3, revision = "2")
+        val now = repo.replacedPages(103, shown)!!
+        assertEquals(
+            (0 until 3).map { settings.serverUrl + "/api/chapters/103/pages/$it?v=2" },
+            now.map { it.model },
+        )
+        assertFalse("the old copy is gone", pageCache.isComplete(103))
+    }
+
+    @Test fun a_copy_saved_before_revisions_is_replaced() = runTest {
+        pageCache.writeMeta(PageCache.Meta(103, seriesId = 12, pageCount = 1, complete = true))
+        pageCache.writePage(103, 0, "wrong".toByteArray())
+        pageServer(count = 2)
+        assertEquals(2, repo.replacedPages(103, repo.pages(103))!!.size)
+    }
+
+    @Test fun a_prefetched_chapter_survives_a_failed_check() = runTest {
+        pageServer(count = 2)
+        repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103))
+        val shown = repo.pages(103)
+        server.shutdown()
+        assertTrue(runCatching { repo.replacedPages(103, shown) }.isFailure)
+        assertTrue(pageCache.isComplete(103))
+    }
+
+    @Test fun a_half_downloaded_chapter_never_mixes_two_revisions() = runTest {
+        pageServer(count = 3, failPage = 2)
+        runCatching { repo.downloadChapter(seriesId = 12, chapterId = 103, protect = setOf(103)) }
+        pageServer(count = 3, revision = "2")
+        assertTrue(repo.pages(103).none { it.model is File })
     }
 
     @Test fun online_pages_are_absolute_server_urls() = runTest {

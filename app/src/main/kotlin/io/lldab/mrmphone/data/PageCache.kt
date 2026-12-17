@@ -62,6 +62,10 @@ class PageCache(private val root: File, private val clock: () -> Long = System::
         val complete: Boolean = false,
         val read: Boolean = false,
         val lastAccess: Long = 0,
+        /** The server's page paths these files came from; they carry a
+         * revision that changes when the source replaces the chapter. Empty in
+         * copies saved before revisions existed. */
+        val paths: List<String> = emptyList(),
     )
 
     private fun dir(chapterId: Long) = File(root, chapterId.toString())

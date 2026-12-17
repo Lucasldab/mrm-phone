@@ -195,8 +195,31 @@ class Repository(
         if (meta != null && pageCache.isComplete(chapterId)) {
             return@withContext (0 until meta.pageCount).map { PageRef(it, pageCache.pageFile(chapterId, it)) }
         }
+        currentPages(chapterId)
+    }
+
+    /**
+     * Pages to show instead of [shown], or null to keep them: a prefetched
+     * copy opens without asking the server, so this asks afterwards whether
+     * the source has replaced the chapter since. Throws when it cannot tell.
+     */
+    suspend fun replacedPages(chapterId: Long, shown: List<PageRef>): List<PageRef>? = withContext(Dispatchers.IO) {
+        if (shown.none { it.model is File }) return@withContext null
+        val before = pageCache.meta(chapterId)?.paths
+        val now = currentPages(chapterId)
+        if (now.isEmpty() || before == pageCache.meta(chapterId)?.paths) null else now
+    }
+
+    /** The server's page list, with files already here for the same revision. */
+    private suspend fun currentPages(chapterId: Long): List<PageRef> {
         val paths = api.pages(chapterId).pages
-        paths.mapIndexed { i, p -> PageRef(i, pageCache.localPage(chapterId, i) ?: api.url(p)) }
+        dropReplaced(chapterId, paths)
+        return paths.mapIndexed { i, p -> PageRef(i, pageCache.localPage(chapterId, i) ?: api.url(p)) }
+    }
+
+    /** Delete local pages that came from another page list than [paths]. */
+    private fun dropReplaced(chapterId: Long, paths: List<String>) {
+        if (paths.isNotEmpty() && pageCache.meta(chapterId)?.paths != paths) pageCache.delete(chapterId)
     }
 
     /** After opening [chapterId]: queue the next unread chapters for download. */
@@ -214,9 +237,10 @@ class Repository(
         val read = pageCache.meta(chapterId)?.read
             ?: local.detail(seriesId)?.chapters?.firstOrNull { it.id == chapterId }?.read
             ?: false
+        dropReplaced(chapterId, paths)
         pageCache.writeMeta(
             PageCache.Meta(chapterId, seriesId, paths.size, complete = false, read = read,
-                lastAccess = System.currentTimeMillis()),
+                lastAccess = System.currentTimeMillis(), paths = paths),
         )
         // A few pages at a time; each lands in its own indexed file, so order
         // is kept. The first failure cancels the rest and is rethrown.
